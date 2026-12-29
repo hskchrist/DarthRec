@@ -2,6 +2,8 @@ name: APK a rama
 
 on:
   workflow_dispatch:
+  push:
+    branches: [claude/apk-entrega]
 
 permissions:
   contents: write
