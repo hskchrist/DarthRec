@@ -5,3 +5,11 @@ local.properties
 .idea/
 *.iml
 .DS_Store
+
+# programa de Windows
+pc/__pycache__/
+pc/build/
+pc/dist/
+pc/ffmpeg.exe
+pc/darthrec.ico
+pc/*.spec

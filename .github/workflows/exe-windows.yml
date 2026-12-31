@@ -1,0 +1,87 @@
+name: Programa de Windows
+
+on:
+  push:
+    branches: [claude/darthrec-pc]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller pillow
+          pip install -r pc/requirements.txt
+
+      - name: Revisar que el codigo compile
+        run: python -m compileall -q pc
+
+      - name: Prueba de la ventana (no detiene la compilacion)
+        continue-on-error: true
+        working-directory: pc
+        run: |
+          python -c "
+          import darthrec, time
+          app = darthrec.App()
+          for _ in range(6):
+              app.update()
+              time.sleep(0.5)
+          app.destroy()
+          print('VENTANA OK')
+          "
+
+      - name: Bajar ffmpeg
+        run: |
+          curl -L -o ffmpeg.zip https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_tmp
+          $exe = Get-ChildItem -Recurse -Filter ffmpeg.exe ffmpeg_tmp | Select-Object -First 1
+          Copy-Item $exe.FullName pc/ffmpeg.exe
+          "{0:N1} MB de ffmpeg" -f ((Get-Item pc/ffmpeg.exe).Length / 1MB)
+        shell: pwsh
+
+      - name: Generar icono
+        working-directory: pc
+        run: python icono.py
+
+      - name: Compilar el programa
+        working-directory: pc
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed
+          --name DarthRec
+          --icon darthrec.ico
+          --add-binary "ffmpeg.exe;."
+          --hidden-import pyaudiowpatch
+          darthrec.py
+
+      - name: Publicar el programa en la rama exe-listo
+        shell: pwsh
+        run: |
+          $exe = "pc/dist/DarthRec.exe"
+          if (-not (Test-Path $exe)) { throw "no se genero el exe" }
+          $mb = (Get-Item $exe).Length / 1MB
+          "{0:N1} MB el programa" -f $mb
+          if ($mb -gt 95) { throw "el exe quedo muy grande para subirlo ($mb MB)" }
+          New-Item -ItemType Directory -Force -Path $env:RUNNER_TEMP/entrega | Out-Null
+          Copy-Item $exe $env:RUNNER_TEMP/entrega/DarthRec.exe
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git checkout --orphan exe-listo
+          git rm -rf --cached . 2>$null
+          Get-ChildItem -Force | Where-Object { $_.Name -ne '.git' } | Remove-Item -Recurse -Force
+          Copy-Item $env:RUNNER_TEMP/entrega/DarthRec.exe ./DarthRec.exe
+          "Programa de Windows de DarthRec, compilado automaticamente." | Out-File -Encoding utf8 README.md
+          git add DarthRec.exe README.md
+          git commit -m "Programa de Windows compilado"
+          git push -f origin exe-listo
