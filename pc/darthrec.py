@@ -1,5 +1,6 @@
 """DarthRec para Windows - grabador de pantalla. Ventana principal."""
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -102,9 +103,31 @@ class App(tk.Tk):
         self.cap = None
         self.grabacion = None
         self.reloj = None
+        # Los hilos de fondo no tocan la ventana: dejan el recado aqui y la
+        # ventana lo recoge desde su propio hilo.
+        self.cola = queue.Queue()
+        self.vivo = True
 
         self._armar()
+        self._bombear()
         threading.Thread(target=self._detectar, daemon=True).start()
+
+    def _bombear(self):
+        if not self.vivo:
+            return
+        while True:
+            try:
+                tarea = self.cola.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                tarea()
+            except Exception:
+                pass
+        self.after(100, self._bombear)
+
+    def _recado(self, tarea):
+        self.cola.put(tarea)
 
     # ------------------------------------------------------------ interfaz
     def _titulo_seccion(self, texto):
@@ -232,7 +255,7 @@ class App(tk.Tk):
     # ------------------------------------------------------------ deteccion
     def _detectar(self):
         cap = detectar()
-        self.after(0, lambda: self._mostrar_equipo(cap))
+        self._recado(lambda: self._mostrar_equipo(cap))
 
     def _mostrar_equipo(self, cap):
         self.cap = cap
@@ -343,7 +366,7 @@ class App(tk.Tk):
             self._estado("Elige al menos una fuente de sonido.", ROJO)
             return
         g = Grabacion(self.cap, self.a, self.pantalla,
-                      aviso=lambda t: self.after(0, lambda: self._estado(t, ROJO)))
+                      aviso=lambda t: self._recado(lambda: self._estado(t, ROJO)))
         self._estado("Preparando…")
         self.boton.configure(text="PREPARANDO…", bg=ROJO_OSCURO, cursor="watch")
         self.update_idletasks()
@@ -379,10 +402,10 @@ class App(tk.Tk):
         def trabajo():
             try:
                 ruta = g.detener()
-                self.after(0, lambda: self._guardado(ruta))
+                self._recado(lambda: self._guardado(ruta))
             except Exception as e:
-                self.after(0, lambda: (self._estado("No se pudo guardar: %s" % e, ROJO),
-                                       self._listo()))
+                self._recado(lambda: (self._estado("No se pudo guardar: %s" % e, ROJO),
+                                      self._listo()))
         threading.Thread(target=trabajo, daemon=True).start()
 
     def _guardado(self, ruta):
@@ -397,6 +420,7 @@ class App(tk.Tk):
             pass
 
     def destroy(self):
+        self.vivo = False
         if self.grabacion:
             try:
                 self.grabacion.detener()
