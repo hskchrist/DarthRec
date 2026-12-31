@@ -51,6 +51,18 @@ jobs:
           "{0:N1} MB de ffmpeg" -f ((Get-Item pc/ffmpeg.exe).Length / 1MB)
         shell: pwsh
 
+      - name: Revisar que ffmpeg traiga lo necesario
+        working-directory: pc
+        shell: pwsh
+        run: |
+          $filtros = (& .\ffmpeg.exe -hide_banner -filters 2>&1 | Out-String)
+          if ($filtros -notmatch 'ddagrab') { throw "este ffmpeg no trae ddagrab (Desktop Duplication)" }
+          "ddagrab (captura fluida): OK"
+          $encs = (& .\ffmpeg.exe -hide_banner -encoders 2>&1 | Out-String)
+          foreach ($n in 'h264_nvenc','h264_amf','h264_qsv','libx264') {
+            if ($encs -match $n) { "codificador ${n}: OK" } else { "codificador ${n}: FALTA" }
+          }
+
       - name: Generar icono
         working-directory: pc
         run: python icono.py
