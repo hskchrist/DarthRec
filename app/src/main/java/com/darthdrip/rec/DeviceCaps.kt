@@ -41,6 +41,13 @@ data class Plan(val width: Int, val height: Int, val fps: Int, val bitrate: Int,
 
 object DeviceCaps {
 
+    /** Porcion del maximo declarado que se usa de verdad, para que aguante con un juego encima. */
+    private const val MARGEN_JUEGO = 0.75
+
+    /** 50 Mbps ya es mucho mas de lo que necesita un celular y lo escribe sin ahogarse. */
+    private const val TECHO_BITRATE = 50_000_000
+
+
     fun load(activity: Activity): DeviceInfo {
         val (w, h) = realSize(activity)
         val maker = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
@@ -113,8 +120,18 @@ object DeviceCaps {
             return align(w, v.widthAlignment) to align(h, v.heightAlignment)
         }
 
+        // El celular declara un maximo teorico, medido sin nada mas corriendo. Mientras un
+        // juego pesado usa el mismo chip de video, ese maximo no se sostiene y el codificador
+        // se cae a mitad de la grabacion. Por eso se le deja un margen.
         fun ok(w: Int, h: Int, fps: Int): Boolean = try {
-            w > 0 && h > 0 && v.isSizeSupported(w, h) && v.areSizeAndRateSupported(w, h, fps.toDouble())
+            val cabe = w > 0 && h > 0 && v.isSizeSupported(w, h) &&
+                v.areSizeAndRateSupported(w, h, fps.toDouble())
+            val techoReal = try {
+                v.getSupportedFrameRatesFor(w, h).upper
+            } catch (e: Exception) {
+                fps.toDouble()
+            }
+            cabe && fps <= techoReal * MARGEN_JUEGO
         } catch (e: Exception) {
             false
         }
@@ -138,7 +155,9 @@ object DeviceCaps {
 
     private fun make(w: Int, h: Int, fps: Int, enc: Encoder, q: Quality): Plan {
         val bpp = if (enc.mime == MediaFormat.MIMETYPE_VIDEO_HEVC) q.hevcBpp else q.avcBpp
-        val upper = min(enc.maxBitrate, 200_000_000).coerceAtLeast(2_000_000)
+        // Muchos codificadores declaran bitrates enormes que la memoria del celular no
+        // alcanza a escribir; pasado ese punto la grabacion se corta sola.
+        val upper = min(enc.maxBitrate, TECHO_BITRATE).coerceAtLeast(2_000_000)
         val br = (w.toDouble() * h * fps * bpp).toLong().coerceIn(2_000_000L, upper.toLong()).toInt()
         return Plan(w, h, fps, br, enc)
     }

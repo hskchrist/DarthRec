@@ -106,7 +106,10 @@ class RecorderService : LifecycleService() {
 
             val out = Storage.create(this)
             output = out
-            val rec = ScreenRecorder(proj, cfg, resources.displayMetrics.densityDpi, out.pfd.fileDescriptor) { msg ->
+            val rec = ScreenRecorder(
+                proj, cfg, resources.displayMetrics.densityDpi, out.pfd.fileDescriptor,
+                onNotice = { aviso -> main.post { RecorderState.message.value = aviso } },
+            ) { msg ->
                 main.post {
                     RecorderState.message.value = msg
                     stopRecording()

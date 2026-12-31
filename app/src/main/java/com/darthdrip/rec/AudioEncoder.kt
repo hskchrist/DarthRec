@@ -43,6 +43,9 @@ class AudioEncoder(
     var warning: String? = null
         private set
 
+    /** Aviso que puede aparecer ya empezada la grabacion (por ejemplo, al encender el microfono). */
+    var onNotice: ((String) -> Unit)? = null
+
     @SuppressLint("MissingPermission")
     fun prepare() {
         if (wantInternal && Build.VERSION.SDK_INT >= 29) {
@@ -123,11 +126,44 @@ class AudioEncoder(
         codec = null
     }
 
+    /** Trozo completamente mudo (el juego no deja capturar su sonido). */
+    private fun esMudo(buf: ShortArray, n: Int): Boolean {
+        var i = 0
+        while (i < n) {
+            val v = buf[i].toInt()
+            if (v > 8 || v < -8) return false
+            i++
+        }
+        return true
+    }
+
+    /** Enciende el microfono sobre la marcha cuando el juego llega mudo. */
+    @SuppressLint("MissingPermission")
+    private fun abrirMicDeRespaldo(): AudioRecord? = try {
+        val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val r = AudioRecord(
+            MediaRecorder.AudioSource.MIC, RATE,
+            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+            max(minBuf * 4, 32 * 1024),
+        )
+        if (r.state == AudioRecord.STATE_INITIALIZED) {
+            r.startRecording()
+            micRec = r
+            r
+        } else {
+            r.release()
+            null
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "mic de respaldo", e)
+        null
+    }
+
     private fun loop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val c = codec ?: return
         val ir = internalRec
-        val mr = micRec
+        var mr = micRec
         try {
             ir?.startRecording()
             mr?.startRecording()
@@ -138,33 +174,75 @@ class AudioEncoder(
         val micPcm = ShortArray(FRAMES)
         var startUs = -1L
         var total = 0L
+        // Hay juegos que no dejan capturar su sonido: el audio interno llega, pero mudo.
+        // Si eso pasa por unos segundos se enciende el microfono para que el video no quede sin sonido.
+        var framesMudos = 0L
+        var respaldoResuelto = ir == null || mr != null
         try {
             while (running) {
-                var n: Int
+                var n = 0
+                var yaMezclado = false
+
                 if (ir != null) {
                     val r = ir.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
-                    if (r <= 0) { Thread.sleep(5); continue }
-                    n = r - (r % 2)
-                } else {
-                    pcm.fill(0.toShort())
-                    n = pcm.size
+                    if (r > 0) n = r - (r % 2)
                 }
-                if (mr != null) {
-                    val want = n / 2
-                    var got = 0
-                    while (got < want && running) {
-                        val r = mr.read(micPcm, got, want - got, AudioRecord.READ_BLOCKING)
-                        if (r <= 0) break
-                        got += r
+
+                if (n == 0) {
+                    // Sin audio interno utilizable: el microfono marca el ritmo.
+                    val m = mr
+                    if (m == null) { Thread.sleep(5); continue }
+                    val got = try {
+                        m.read(micPcm, 0, micPcm.size, AudioRecord.READ_BLOCKING)
+                    } catch (e: Exception) {
+                        0
                     }
+                    if (got <= 0) { Thread.sleep(5); continue }
                     for (i in 0 until got) {
-                        val m = micPcm[i].toInt()
-                        pcm[2 * i] = clip(pcm[2 * i] + m)
-                        pcm[2 * i + 1] = clip(pcm[2 * i + 1] + m)
+                        val v = micPcm[i]
+                        pcm[2 * i] = v
+                        pcm[2 * i + 1] = v
+                    }
+                    n = got * 2
+                    yaMezclado = true
+                }
+
+                val frames = n / 2
+
+                if (ir != null && !respaldoResuelto) {
+                    if (esMudo(pcm, n)) {
+                        framesMudos += frames
+                        if (framesMudos > RATE * 4L) {
+                            mr = abrirMicDeRespaldo()
+                            respaldoResuelto = true
+                            val aviso = if (mr != null)
+                                "Este juego no deja grabar su sonido; se grabo con el microfono."
+                            else
+                                "Este juego no deja grabar su sonido y no se pudo abrir el microfono."
+                            warning = aviso
+                            onNotice?.invoke(aviso)
+                        }
+                    } else {
+                        respaldoResuelto = true
                     }
                 }
-                if (n == 0) continue
-                val frames = n / 2
+
+                // El microfono nunca bloquea al audio interno: se mezcla lo que haya listo.
+                val m = mr
+                if (m != null && !yaMezclado) {
+                    val want = min(frames, micPcm.size)
+                    val got = try {
+                        m.read(micPcm, 0, want, AudioRecord.READ_NON_BLOCKING)
+                    } catch (e: Exception) {
+                        0
+                    }
+                    for (i in 0 until max(got, 0)) {
+                        val v = micPcm[i].toInt()
+                        pcm[2 * i] = clip(pcm[2 * i] + v)
+                        pcm[2 * i + 1] = clip(pcm[2 * i + 1] + v)
+                    }
+                }
+
                 if (startUs < 0) startUs = System.nanoTime() / 1000 - frames * 1_000_000L / RATE
                 val pts = startUs + total * 1_000_000L / RATE
                 total += frames

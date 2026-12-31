@@ -22,6 +22,7 @@ class ScreenRecorder(
     private val cfg: RecordConfig,
     private val densityDpi: Int,
     fd: FileDescriptor,
+    private val onNotice: (String) -> Unit = {},
     private val onFatal: (String) -> Unit,
 ) {
     companion object { private const val TAG = "DarthRec" }
@@ -42,6 +43,7 @@ class ScreenRecorder(
             val a = AudioEncoder(projection, cfg.internalAudio, cfg.mic)
             try {
                 a.prepare()
+                a.onNotice = { onNotice(it) }
                 audio = a
                 warning = a.warning
             } catch (e: Exception) {
@@ -160,7 +162,7 @@ class ScreenRecorder(
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, br)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             // Si la pantalla no cambia, repite el último cuadro para no "congelar" el video.
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
         }
@@ -180,7 +182,9 @@ class ScreenRecorder(
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
             },
             base(cfg.bitrate, cfg.fps),
+            base((cfg.bitrate * 3) / 4, cfg.fps),
             base(cfg.bitrate / 2, minOf(cfg.fps, 60)),
+            base(cfg.bitrate / 3, minOf(cfg.fps, 30)),
         )
     }
 }
